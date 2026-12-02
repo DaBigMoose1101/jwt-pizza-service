@@ -1,6 +1,9 @@
 {
     "coverageReporters": ["json-summary", "text"],
-   
+
+    "testPathIgnorePatterns": ["/node_modules/", "<rootDir>/dist/"],
+    "coveragePathIgnorePatterns": ["/node_modules/", "<rootDir>/dist/"],
+
     "collectCoverage": true,
     "coverageThreshold": {
     "global": {
@@ -11,4 +14,3 @@
     }
     }
 }
-

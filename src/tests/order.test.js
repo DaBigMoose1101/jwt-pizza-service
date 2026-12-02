@@ -148,3 +148,56 @@ test('non-admin cannot add a menu item', async () => {
   expect(res.status).toBe(403);
   expect(res.body.message).toBe('unable to add menu item');
 });
+
+describe('chaos monkey', () => {
+  async function setChaos(token, state) {
+    return request(app).put(`/api/order/chaos/${state}`).set('Authorization', `Bearer ${token}`);
+  }
+
+  let randomSpy;
+
+  afterEach(async () => {
+    randomSpy?.mockRestore();
+    randomSpy = undefined;
+    await setChaos(adminToken, 'false');
+  });
+
+  test('admin can enable and disable chaos', async () => {
+    const onRes = await setChaos(adminToken, 'true');
+    expect(onRes.status).toBe(200);
+    expect(onRes.body).toEqual({ chaos: true });
+
+    const offRes = await setChaos(adminToken, 'false');
+    expect(offRes.status).toBe(200);
+    expect(offRes.body).toEqual({ chaos: false });
+  });
+
+  test('non-admin cannot change chaos state', async () => {
+    const dinerToken = await login(diner);
+
+    const res = await setChaos(dinerToken, 'true');
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ chaos: false });
+  });
+
+  test('unauthenticated user cannot change chaos state', async () => {
+    const res = await request(app).put('/api/order/chaos/true');
+    expect(res.status).toBe(401);
+  });
+
+  test('orders fail when chaos strikes', async () => {
+    await setChaos(adminToken, 'true');
+    randomSpy = jest.spyOn(Math, 'random').mockReturnValue(0);
+
+    const dinerToken = await login(diner);
+    const factoryCallsBefore = global.fetch.mock.calls.length;
+    const res = await request(app)
+      .post('/api/order')
+      .set('Authorization', `Bearer ${dinerToken}`)
+      .send({ franchiseId, storeId, items: [{ menuId: 1, description: veggie.description, price: veggie.price }] });
+
+    expect(res.status).toBe(500);
+    expect(res.body.message).toBe('Chaos monkey');
+    expect(global.fetch.mock.calls.length).toBe(factoryCallsBefore);
+  });
+});
