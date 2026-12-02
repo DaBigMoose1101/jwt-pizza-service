@@ -161,7 +161,7 @@ function sendMetricsPeriodically(period) {
 }
 
 function createMetric(metricName, metricValue, metricUnit, metricType, valueType, attributes, { monotonic = true } = {}) {
-  attributes = { ...attributes, source: metricsConfig.source };
+  attributes = { ...attributes, source: metricsConfig.source, instance: os.hostname() };
 
   const metric = {
     name: metricName,
