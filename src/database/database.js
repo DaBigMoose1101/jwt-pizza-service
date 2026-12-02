@@ -350,7 +350,7 @@ class DB {
   }
 
   async getID(connection, key, value, table) {
-    const [rows] = await connection.execute(`SELECT id FROM ${table} WHERE ${key}=?`, [value]);
+    const rows = await this.query(connection, `SELECT id FROM ${table} WHERE ${key}=?`, [value]);
     if (rows.length > 0) {
       return rows[0].id;
     }
@@ -364,17 +364,28 @@ class DB {
   }
 
   async _getConnection(setUse = true) {
-    const connection = await mysql.createConnection({
-      host: config.db.connection.host,
-      user: config.db.connection.user,
-      password: config.db.connection.password,
-      connectTimeout: config.db.connection.connectTimeout,
-      decimalNumbers: true,
-    });
-    if (setUse) {
-      await connection.query(`USE ${config.db.connection.database}`);
-    }
-    return connection;
+    const { host, database } = config.db.connection;
+    return logger.dbConnect(
+      async () => {
+        const connection = await mysql.createConnection({
+          host,
+          user: config.db.connection.user,
+          password: config.db.connection.password,
+          connectTimeout: config.db.connection.connectTimeout,
+          decimalNumbers: true,
+        });
+        if (setUse) {
+          try {
+            await connection.query(`USE ${database}`);
+          } catch (err) {
+            connection.end();
+            throw err;
+          }
+        }
+        return connection;
+      },
+      { host, database }
+    );
   }
 
   async initializeDatabase() {
@@ -403,12 +414,15 @@ class DB {
         connection.end();
       }
     } catch (err) {
-      console.error(JSON.stringify({ message: 'Error initializing database', exception: err.message, connection: config.db.connection }));
+      // Never log config.db.connection itself: it contains the database password.
+      const { host, database } = config.db.connection;
+      console.error(JSON.stringify({ message: 'Error initializing database', exception: err.message, host, database }));
+      logger.log('error', 'db', { event: 'initialize', host, database, error: err.message });
     }
   }
 
   async checkDatabaseExists(connection) {
-    const [rows] = await connection.execute(`SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?`, [config.db.connection.database]);
+    const rows = await this.query(connection, `SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?`, [config.db.connection.database]);
     return rows.length > 0;
   }
 }

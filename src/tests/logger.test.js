@@ -85,7 +85,7 @@ test('sends Loki formatted entries with credentials', async () => {
   expect(url).toBe('http://logs.test');
   expect(options.method).toBe('POST');
   expect(options.headers.Authorization).toBe('Bearer 1:key');
-  expect(log.labels).toEqual({ component: 'test-service', level: 'info', type: 'db' });
+  expect(log.labels).toEqual({ component: 'test-service', level: 'info', type: 'db', version: '00010101.010101', instance: require('node:os').hostname() });
   expect(log.timestamp).toMatch(/^\d{19}$/);
   expect(log.data).toEqual({ sql: 'SELECT 1' });
 });
@@ -146,10 +146,13 @@ test('sanitizes secrets and personal data', () => {
 });
 
 test('logs HTTP requests with timing and sanitized bodies', async () => {
-  await request(testApp(null)).post('/login').set('Authorization', `Bearer ${JWT}`).send({ email: 'a@jwt.com', password: 'admin' });
+  const res = await request(testApp(null)).post('/login').set('Authorization', `Bearer ${JWT}`).set('User-Agent', 'pizza-test/1.0').send({ email: 'a@jwt.com', password: 'admin' });
   const [log] = await logsOfType('http');
   expect(log.labels.level).toBe('info');
   expect(log.data.requestId).toMatch(UUID);
+  expect(res.headers['x-request-id']).toBe(log.data.requestId);
+  expect(log.data.ip).toMatch(/127\.0\.0\.1|::1/);
+  expect(log.data.userAgent).toBe('pizza-test/1.0');
   expect(log.data.durationMs).toBeGreaterThanOrEqual(0);
   expect(log.data).toMatchObject({
     userId: null,
@@ -216,6 +219,27 @@ test('logs handled errors below 500 as warnings', async () => {
   const [log] = await logsOfType('exception');
   expect(log.labels.level).toBe('warn');
   expect(log.data).toMatchObject({ userId: null, requestId: null });
+});
+
+test('logs failed DB connections and rethrows', async () => {
+  const refused = new Error('connect ECONNREFUSED 10.0.0.5:3306');
+  await expect(logger.dbConnect(() => Promise.reject(refused), { host: '10.0.0.5', database: 'pizza' })).rejects.toBe(refused);
+  const connection = {};
+  expect(await logger.dbConnect(async () => connection)).toBe(connection);
+
+  const logs = await logsOfType('db');
+  expect(logs).toHaveLength(1);
+  expect(logs[0].labels.level).toBe('error');
+  expect(logs[0].data).toMatchObject({ event: 'connect', host: '10.0.0.5', database: 'pizza', error: 'connect ECONNREFUSED 10.0.0.5:3306', requestId: null });
+  expect(logs[0].data.durationMs).toBeGreaterThanOrEqual(0);
+});
+
+test('dbConnect passes straight through when disabled', async () => {
+  logger.enabled = false;
+  const connection = {};
+  expect(await logger.dbConnect(async () => connection)).toBe(connection);
+  await logger.flush();
+  expect(global.fetch).not.toHaveBeenCalled();
 });
 
 test('logs factory requests and returns the original response', async () => {

@@ -1,6 +1,8 @@
 const { AsyncLocalStorage } = require('node:async_hooks');
 const { randomUUID } = require('node:crypto');
+const os = require('node:os');
 const config = require('./config.js');
+const version = require('./version.json');
 
 const MASK = '*****';
 const FLUSH_INTERVAL_MS = 1000;
@@ -40,6 +42,8 @@ class Logger {
     const start = process.hrtime.bigint();
     const requestId = randomUUID();
     requestIds.set(req, requestId);
+    // Returned to the client so a user's error report can be looked up in the logs.
+    res.setHeader('X-Request-Id', requestId);
     const send = res.send;
     res.send = (resBody) => {
       res.send = send;
@@ -51,6 +55,8 @@ class Logger {
         path: req.originalUrl,
         statusCode: res.statusCode,
         durationMs: elapsedMs(start),
+        ip: req.ip,
+        userAgent: req.get('user-agent') ?? null,
         reqBody: req.body,
         resBody: this.parseBody(resBody),
       });
@@ -88,6 +94,22 @@ class Logger {
       return result;
     } catch (err) {
       this.log('error', 'db', { ...logData, durationMs: elapsedMs(start), error: err.message });
+      throw err;
+    }
+  };
+
+  // Wraps opening a database connection. Failures (DB down, bad host, timeouts) are logged as
+  // type=db so a database outage is not just a generic exception. Successes are not logged:
+  // every request opens a connection, so they would only add noise.
+  dbConnect = async (connect, details = {}) => {
+    if (!this.enabled) {
+      return connect();
+    }
+    const start = process.hrtime.bigint();
+    try {
+      return await connect();
+    } catch (err) {
+      this.log('error', 'db', { requestId: this.currentRequestId(), userId: this.currentUserId(), event: 'connect', ...details, durationMs: elapsedMs(start), error: err.message });
       throw err;
     }
   };
@@ -138,7 +160,8 @@ class Logger {
     if (!this.enabled) {
       return;
     }
-    this.buffer.push({ labels: { component: config.logging.source, level, type }, value: [this.nowString(), this.sanitize(logData)] });
+    const labels = { component: config.logging.source, level, type, version: version.version, instance: os.hostname() };
+    this.buffer.push({ labels, value: [this.nowString(), this.sanitize(logData)] });
     if (this.buffer.length >= MAX_BATCH_SIZE) {
       this.flush();
     } else if (!this.flushTimer) {
