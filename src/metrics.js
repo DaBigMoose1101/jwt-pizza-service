@@ -115,7 +115,7 @@ function buildMetrics() {
     metrics.push(createMetric('auth_attempts', authAttempts[status], '1', 'sum', 'asInt', { status }));
   });
 
-  metrics.push(createMetric('active_users', getActiveUserCount(), '1', 'gauge', 'asInt', {}));
+  metrics.push(createMetric('active_users', getActiveUserCount(), '{users}', 'gauge', 'asInt', {}));
 
   metrics.push(createMetric('cpu_usage', getCpuUsagePercentage(), '%', 'gauge', 'asDouble', {}));
   metrics.push(createMetric('memory_usage', getMemoryUsagePercentage(), '%', 'gauge', 'asDouble', {}));
