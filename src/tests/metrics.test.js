@@ -76,6 +76,7 @@ test('records requests, auth, pizzas and sends them to Grafana', () => {
   expect(typeof value(sentMetric(body, 'memory_usage'))).toBe('number');
   expect(sentMetric(body, 'http_requests', { source: 'test' })).toBeDefined();
   expect(body.resourceMetrics[0].scopeMetrics[0].metrics.find((m) => m.name === 'pizzas_sold').sum.isMonotonic).toBe(true);
+  expect(sentMetric(body, 'active_users').sum.isMonotonic).toBe(false);
 
   // Logging out removes the user from the active user count, and latency resets each window.
   fakeRequest({ method: 'DELETE', path: '/', user }, 200, requestTracker, authTracker);
@@ -96,6 +97,30 @@ test('active users expire after five minutes of inactivity', () => {
 
   const body = JSON.parse(global.fetch.mock.calls[0][1].body);
   expect(value(sentMetric(body, 'active_users'))).toBe(0);
+});
+
+test('logging in or registering counts the user as active immediately', () => {
+  const { requestTracker, authTracker } = metrics;
+
+  for (const [method, id] of [
+    ['PUT', 100],
+    ['POST', 101],
+  ]) {
+    const res = new EventEmitter();
+    res.statusCode = 200;
+    res.json = jest.fn();
+    const req = { method, path: '/' }; // no req.user: the token doesn't exist until the response
+    requestTracker(req, res, jest.fn());
+    authTracker(req, res, jest.fn());
+    res.json({ user: { id }, token: 'abc' });
+    res.emit('finish');
+  }
+
+  timer = metrics.sendMetricsPeriodically(1000);
+  jest.advanceTimersByTime(1000);
+
+  const body = JSON.parse(global.fetch.mock.calls[0][1].body);
+  expect(value(sentMetric(body, 'active_users'))).toBe(2);
 });
 
 test('logs errors when Grafana rejects the metrics', async () => {

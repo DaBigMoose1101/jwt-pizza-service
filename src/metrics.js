@@ -57,9 +57,24 @@ function requestTracker(req, res, next) {
 
 // Middleware for the auth router: login/register outcomes and logout
 function authTracker(req, res, next) {
+  // Login/register requests carry no token yet, so req.user is never set for them.
+  // Capture the user from the response body instead so they count as active right away.
+  let authenticatedUserId;
+  const originalJson = res.json;
+  if (typeof originalJson === 'function') {
+    res.json = function (body) {
+      authenticatedUserId = body?.user?.id;
+      return originalJson.call(this, body);
+    };
+  }
+
   res.on('finish', () => {
     if (req.method === 'PUT' || req.method === 'POST') {
-      authAttempts[isSuccess(res) ? 'success' : 'failure']++;
+      const success = isSuccess(res);
+      authAttempts[success ? 'success' : 'failure']++;
+      if (success && authenticatedUserId !== undefined) {
+        activeUsers.set(authenticatedUserId, Date.now());
+      }
     } else if (req.method === 'DELETE' && isSuccess(res) && req.user) {
       // Runs after requestTracker's finish listener, so the user stays removed.
       activeUsers.delete(req.user.id);
@@ -115,7 +130,8 @@ function buildMetrics() {
     metrics.push(createMetric('auth_attempts', authAttempts[status], '1', 'sum', 'asInt', { status }));
   });
 
-  metrics.push(createMetric('active_users', getActiveUserCount(), '{users}', 'gauge', 'asInt', {}));
+  // A non-monotonic sum: reported like http_requests, but allowed to go down as users go inactive or log out.
+  metrics.push(createMetric('active_users', getActiveUserCount(), '{users}', 'sum', 'asInt', {}, { monotonic: false }));
 
   metrics.push(createMetric('cpu_usage', getCpuUsagePercentage(), '%', 'gauge', 'asDouble', {}));
   metrics.push(createMetric('memory_usage', getMemoryUsagePercentage(), '%', 'gauge', 'asDouble', {}));
@@ -143,7 +159,7 @@ function sendMetricsPeriodically(period) {
   return timer;
 }
 
-function createMetric(metricName, metricValue, metricUnit, metricType, valueType, attributes) {
+function createMetric(metricName, metricValue, metricUnit, metricType, valueType, attributes, { monotonic = true } = {}) {
   attributes = { ...attributes, source: metricsConfig.source };
 
   const metric = {
@@ -169,7 +185,7 @@ function createMetric(metricName, metricValue, metricUnit, metricType, valueType
 
   if (metricType === 'sum') {
     metric[metricType].aggregationTemporality = 'AGGREGATION_TEMPORALITY_CUMULATIVE';
-    metric[metricType].isMonotonic = true;
+    metric[metricType].isMonotonic = monotonic;
   }
 
   return metric;
