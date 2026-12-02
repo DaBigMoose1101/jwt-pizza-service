@@ -49,6 +49,7 @@ orderRouter.get(
   })
 );
 
+//chaos monkey
 let enableChaos = false;
 orderRouter.put(
   '/chaos/:state',
@@ -62,7 +63,7 @@ orderRouter.put(
   })
 );
 
-//chaos monkey
+
 orderRouter.post('/', (req, res, next) => {
   if (enableChaos && Math.random() < 0.5) {
     throw new StatusCodeError('Chaos monkey', 500);
