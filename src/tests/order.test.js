@@ -116,6 +116,30 @@ test('order fails when the factory rejects it', async () => {
   expect(res.body).toEqual({ message: 'Failed to fulfill order at factory', followLinkToEndChaos: reportUrl });
 });
 
+// V4: the server must ignore client-supplied price/description and use the authoritative menu values.
+test('client-supplied price and description are overridden by the menu', async () => {
+  const dinerToken = await login(diner);
+
+  const menuRes = await request(app).get('/api/order/menu');
+  const pizza = menuRes.body.find((item) => item.title === veggie.title);
+
+  mockFactoryResponse(true, { jwt: factoryJwt, reportUrl });
+  const tamperedReq = {
+    franchiseId,
+    storeId,
+    items: [{ menuId: pizza.id, description: 'FREE PIZZA', price: -9999 }],
+  };
+  const orderRes = await request(app).post('/api/order').set('Authorization', `Bearer ${dinerToken}`).send(tamperedReq);
+
+  expect(orderRes.status).toBe(200);
+  // Stored item reflects the menu, not the attacker's values.
+  expect(orderRes.body.order.items).toEqual([{ menuId: pizza.id, description: pizza.description, price: pizza.price }]);
+
+  const historyRes = await request(app).get('/api/order').set('Authorization', `Bearer ${dinerToken}`);
+  const lastOrder = historyRes.body.orders[historyRes.body.orders.length - 1];
+  expect(lastOrder.items).toEqual([{ id: expect.any(Number), menuId: pizza.id, description: pizza.description, price: pizza.price }]);
+});
+
 test('order with an unknown menu item fails', async () => {
   const dinerToken = await login(diner);
 
@@ -124,8 +148,8 @@ test('order with an unknown menu item fails', async () => {
     .set('Authorization', `Bearer ${dinerToken}`)
     .send({ franchiseId, storeId, items: [{ menuId: 999, description: 'Mystery', price: 1 }] });
 
-  expect(res.status).toBe(500);
-  expect(res.body.message).toBe('No ID found');
+  expect(res.status).toBe(400);
+  expect(res.body.message).toBe('unknown menu item 999');
 });
 
 test('unauthenticated user cannot view or place orders', async () => {

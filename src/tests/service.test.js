@@ -16,7 +16,8 @@ test('docs list every endpoint', async () => {
   expect(res.status).toBe(200);
   expect(res.body.version).toBe(version.version);
   expect(res.body.endpoints).toEqual(expect.arrayContaining([expect.objectContaining({ method: 'POST', path: '/api/auth' })]));
-  expect(res.body.config).toHaveProperty('factory');
+  // Infra details (factory URL, DB host) must not be leaked to unauthenticated clients (V9).
+  expect(res.body).not.toHaveProperty('config');
 });
 
 test('unknown endpoints return 404', async () => {

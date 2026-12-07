@@ -51,22 +51,27 @@ function createMockMysql() {
     [/INFORMATION_SCHEMA\.SCHEMATA/, () => []],
 
     [/^SELECT \* FROM menu$/, () => select('menu', () => true)],
+    [/^SELECT id, description, price FROM menu WHERE id=\?$/, ([id]) => select('menu', (m) => m.id === id, ['id', 'description', 'price'])],
     [/^INSERT INTO menu /, ([title, description, image, price]) => insert('menu', { title, description, image, price })],
 
     [/^INSERT INTO user /, ([name, email, password]) => insert('user', { name, email, password })],
     [/^SELECT \* FROM user WHERE email=\?$/, ([email]) => select('user', (u) => u.email === email)],
+    [/^SELECT \* FROM user WHERE id=\?$/, ([id]) => select('user', (u) => u.id === id)],
     [/^SELECT id, name FROM user WHERE email=\?$/, ([email]) => select('user', (u) => u.email === email, ['id', 'name'])],
     [
       /^SELECT id, name, email FROM user WHERE name LIKE \? ORDER BY id LIMIT (\d+) OFFSET (\d+)$/,
       ([pattern], [, limit, offset]) => select('user', (u) => like(u.name, pattern), ['id', 'name', 'email']).slice(Number(offset), Number(offset) + Number(limit)),
     ],
     [
-      /^UPDATE user SET (.+) WHERE id=(\d+)$/,
-      (params, [, assignments, id]) => {
-        const user = tables.user.find((u) => u.id === Number(id));
-        for (const [, column, value] of assignments.matchAll(/(\w+)='([^']*)'/g)) {
-          user[column] = value;
-        }
+      /^UPDATE user SET (.+) WHERE id=\?$/,
+      (params, [, assignments]) => {
+        // Parameterized form: `SET col=?, col=? WHERE id=?` with params [...values, id].
+        const columns = assignments.split(', ').map((a) => a.split('=')[0].trim());
+        const id = params[params.length - 1];
+        const user = tables.user.find((u) => u.id === id);
+        columns.forEach((column, i) => {
+          user[column] = params[i];
+        });
         return { affectedRows: 1 };
       },
     ],
@@ -92,7 +97,9 @@ function createMockMysql() {
     [
       /^SELECT id, name FROM franchise WHERE id in \((.*)\)$/,
       (params, [, ids]) => {
-        const idList = ids.split(',').map(Number);
+        // The query now uses bound placeholders (?,?,...); fall back to parsing the
+        // literal list only if no params were provided.
+        const idList = params.length ? params.map(Number) : ids.split(',').map(Number);
         return select('franchise', (f) => idList.includes(f.id), ['id', 'name']);
       },
     ],
