@@ -1,5 +1,6 @@
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcrypt');
+const crypto = require('crypto');
 const config = require('../config.js');
 const { StatusCodeError } = require('../endpointHelper.js');
 const { Role } = require('../model/model.js');
@@ -61,7 +62,7 @@ class DB {
     try {
       const userResult = await this.query(connection, `SELECT * FROM user WHERE email=?`, [email]);
       const user = userResult[0];
-      if (!user || (password && !(await bcrypt.compare(password, user.password)))) {
+      if (!user || !password || !(await bcrypt.compare(password, user.password))) {
         throw new StatusCodeError('unknown user', 404);
       }
 
@@ -76,25 +77,44 @@ class DB {
     }
   }
 
+  // Fetch a user by id (no password check). Reuses an existing connection.
+  async getUserById(connection, userId) {
+    const userResult = await this.query(connection, `SELECT * FROM user WHERE id=?`, [userId]);
+    const user = userResult[0];
+    if (!user) {
+      throw new StatusCodeError('unknown user', 404);
+    }
+    const roleResult = await this.query(connection, `SELECT * FROM userRole WHERE userId=?`, [user.id]);
+    const roles = roleResult.map((r) => {
+      return { objectId: r.objectId || undefined, role: r.role };
+    });
+    return { ...user, roles: roles, password: undefined };
+  }
+
   async updateUser(userId, name, email, password) {
     const connection = await this.getConnection();
     try {
-      const params = [];
+      const setClauses = [];
+      const values = [];
       if (password) {
         const hashedPassword = await bcrypt.hash(password, 10);
-        params.push(`password='${hashedPassword}'`);
+        setClauses.push('password=?');
+        values.push(hashedPassword);
       }
       if (email) {
-        params.push(`email='${email}'`);
+        setClauses.push('email=?');
+        values.push(email);
       }
       if (name) {
-        params.push(`name='${name}'`);
+        setClauses.push('name=?');
+        values.push(name);
       }
-      if (params.length > 0) {
-        const query = `UPDATE user SET ${params.join(', ')} WHERE id=${userId}`;
-        await this.query(connection, query);
+      if (setClauses.length > 0) {
+        const query = `UPDATE user SET ${setClauses.join(', ')} WHERE id=?`;
+        await this.query(connection, query, [...values, userId]);
       }
-      return this.getUser(email, password);
+      // Must await before the finally closes the shared connection.
+      return await this.getUserById(connection, userId);
     } finally {
       connection.end();
     }
@@ -201,11 +221,19 @@ class DB {
     try {
       const orderResult = await this.query(connection, `INSERT INTO dinerOrder (dinerId, franchiseId, storeId, date) VALUES (?, ?, ?, now())`, [user.id, order.franchiseId, order.storeId]);
       const orderId = orderResult.insertId;
+      const storedItems = [];
       for (const item of order.items) {
-        const menuId = await this.getID(connection, 'id', item.menuId, 'menu');
-        await this.query(connection, `INSERT INTO orderItem (orderId, menuId, description, price) VALUES (?, ?, ?, ?)`, [orderId, menuId, item.description, item.price]);
+        // Never trust client-supplied price/description. Look up the authoritative
+        // menu row by id and store its values; reject unknown menu items.
+        const menuRows = await this.query(connection, `SELECT id, description, price FROM menu WHERE id=?`, [item.menuId]);
+        const menuItem = menuRows[0];
+        if (!menuItem) {
+          throw new StatusCodeError(`unknown menu item ${item.menuId}`, 400);
+        }
+        await this.query(connection, `INSERT INTO orderItem (orderId, menuId, description, price) VALUES (?, ?, ?, ?)`, [orderId, menuItem.id, menuItem.description, menuItem.price]);
+        storedItems.push({ menuId: menuItem.id, description: menuItem.description, price: menuItem.price });
       }
-      return { ...order, id: orderId };
+      return { ...order, items: storedItems, id: orderId };
     } finally {
       connection.end();
     }
@@ -257,6 +285,10 @@ class DB {
   async getFranchises(authUser, page = 0, limit = 10, nameFilter = '*') {
     const connection = await this.getConnection();
 
+    // Coerce and bound pagination inputs so they can never break out of the numeric
+    // SQL context (these reach a public, unauthenticated endpoint).
+    page = Math.max(0, Number(page) || 0);
+    limit = Math.min(100, Math.max(1, Number(limit) || 10));
     const offset = page * limit;
     nameFilter = nameFilter.replace(/\*/g, '%');
 
@@ -290,7 +322,8 @@ class DB {
       }
 
       franchiseIds = franchiseIds.map((v) => v.objectId);
-      const franchises = await this.query(connection, `SELECT id, name FROM franchise WHERE id in (${franchiseIds.join(',')})`);
+      const placeholders = franchiseIds.map(() => '?').join(',');
+      const franchises = await this.query(connection, `SELECT id, name FROM franchise WHERE id in (${placeholders})`, franchiseIds);
       for (const franchise of franchises) {
         await this.getFranchise(franchise);
       }
@@ -407,7 +440,16 @@ class DB {
         }
 
         if (!dbExists) {
-          const defaultAdmin = { name: '常用名字', email: 'a@jwt.com', password: 'admin', roles: [{ role: Role.Admin }] };
+          // Never ship a known default admin password. Use the configured/env password,
+          // otherwise generate a strong random one and surface it once so the operator can capture it.
+          let adminPassword = process.env.ADMIN_INITIAL_PASSWORD || config.defaultAdminPassword;
+          if (!adminPassword) {
+            adminPassword = crypto.randomBytes(24).toString('base64url');
+            console.log(`Generated initial admin password for a@jwt.com (store it now, it will not be shown again): ${adminPassword}`);
+          }
+          const defaultAdmin = { name: '常用名字', email: 'a@jwt.com', password: adminPassword, roles: [{ role: Role.Admin }] };
+          // Not awaited: addUser() calls getConnection() which awaits this.initialized,
+          // the very promise initializeDatabase is resolving. Awaiting here would deadlock.
           this.addUser(defaultAdmin);
         }
       } finally {

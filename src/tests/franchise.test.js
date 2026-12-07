@@ -157,4 +157,33 @@ describe('franchise and store routes', () => {
     const deleteRes = await request(app).delete(`/api/franchise/${franchiseId}/store/1`).set('Authorization', `Bearer ${diner.token}`);
     expect(deleteRes.status).toBe(403);
   });
+
+  // V2: deleteFranchise must require authentication and admin/owner authorization.
+  test('unauthenticated user cannot delete a franchise', async () => {
+    const res = await request(app).delete(`/api/franchise/${franchiseId}`);
+    expect(res.status).toBe(401);
+
+    // Franchise must still exist.
+    const listRes = await request(app).get('/api/franchise?name=pizzaPocket');
+    expect(listRes.body.franchises).toEqual([expect.objectContaining({ id: franchiseId, name: 'pizzaPocket' })]);
+  });
+
+  test('a diner who is neither admin nor owner cannot delete a franchise', async () => {
+    const diner = await registerDiner('franchise-stranger');
+    const res = await request(app).delete(`/api/franchise/${franchiseId}`).set('Authorization', `Bearer ${diner.token}`);
+    expect(res.status).toBe(403);
+    expect(res.body.message).toBe('unable to delete a franchise');
+  });
+
+  test('the franchise owner can delete their own franchise', async () => {
+    const createRes = await request(app)
+      .post('/api/franchise')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ name: 'ownerDeletes', admins: [{ email: franchisee.email }] });
+    const ownedId = createRes.body.id;
+
+    const res = await request(app).delete(`/api/franchise/${ownedId}`).set('Authorization', `Bearer ${franchisee.token}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ message: 'franchise deleted' });
+  });
 });
